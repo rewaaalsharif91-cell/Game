@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>صيد الضوء</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+body{margin:0;height:100dvh;overflow:hidden;background:#101633;color:#fff;font-family:system-ui,sans-serif}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#aim{position:fixed;top:50%;left:50%;width:56px;height:56px;margin:-28px;border:3px solid #ffd23f;border-radius:50%}
+#aim:after{content:"";position:absolute;inset:22px;background:#ffd23f;border-radius:50%}
+#t{position:fixed;width:80px;height:80px;margin:-40px;border-radius:50%;background:radial-gradient(#fff,#3ee6ff 40%,transparent 70%);display:none}
+header{position:fixed;top:env(safe-area-inset-top);inset-inline:0;padding:12px;text-align:center;font-size:20px;font-weight:700;text-shadow:0 1px 4px #000}
+footer{position:fixed;bottom:env(safe-area-inset-bottom);inset-inline:0;padding:14px;display:flex;gap:10px;justify-content:center;align-items:center}
+button,input{font:inherit;padding:12px 16px;border:0;border-radius:12px}
+button{background:#fff;color:#101633;font-weight:700}
+#fire{background:#ff3d6e;color:#fff;width:100px;height:100px;border-radius:50%;font-size:22px}
+#menu{position:fixed;inset:0;background:#101633;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:28px;text-align:center;overflow:auto}
+h1{font-size:44px;margin:0;color:#ffd23f}
+#flash{position:fixed;inset:0;background:#ff3d6e;opacity:0;pointer-events:none;transition:opacity .25s}
+</style>
+</head>
+<body>
+<video id="v" autoplay playsinline muted></video>
+<div id="t"></div><div id="aim"></div><div id="flash"></div>
+<header id="hud"></header>
+<footer>
+<button id="cal">احفظ لون الخصم</button>
+<button id="fire">أطلق</button>
+<button id="reload">عبّي</button>
+</footer>
+<div id="menu">
+<h1>صيد الضوء</h1>
+<button id="solo">تدريب لحالي</button>
+<button id="host">أنشئ غرفة</button>
+<input id="code" inputmode="numeric" placeholder="رمز الغرفة">
+<button id="join">ادخل الغرفة</button>
+<p id="msg">العبوا داخل مكان خاص وفاضي، وانتبه لخطواتك.</p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let ammo=10,hp=100,score=0,conn=null,solo=false,enemy=null,busy=false,over=false,audio;
+let yaw=0,pitch=0,tx=0,ty=0,sensor=false;
+const cv=document.createElement('canvas');cv.width=cv.height=12;
+const cx=cv.getContext('2d',{willReadFrequently:true});
+
+function hud(extra){ $('hud').textContent=extra||(solo?`النقاط ${score} | الطلقات ${ammo}`:`صحتك ${hp} | الطلقات ${ammo}`); }
+function beep(f){ if(!audio)return; const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.15);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.15); }
+
+async function camera(){
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+  try{ if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); }catch(e){}
+  try{
+    if(!$('v').srcObject) $('v').srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
+    return true;
+  }catch(e){ $('msg').textContent='ما قدرت أفتح الكاميرا. افتح اللعبة من رابط https واسمح بالكاميرا.'; return false; }
+}
+
+addEventListener('deviceorientation',e=>{ if(e.alpha==null)return; sensor=true; yaw=e.alpha; pitch=e.beta; });
+function newTarget(){ tx=yaw+(Math.random()*60-30); ty=Math.max(50,Math.min(120,(sensor?pitch:90)+(Math.random()*30-15))); if(!sensor){tx=Math.random()*30-15;ty=90+Math.random()*30-15;} }
+function draw(){
+  if(solo){
+    const dx=((tx-(sensor?yaw:0)+540)%360)-180, dy=ty-(sensor?pitch:90);
+    $('t').style.left=(innerWidth/2-dx*10)+'px';
+    $('t').style.top=(innerHeight/2-dy*10)+'px';
+  }
+  requestAnimationFrame(draw);
+}
+draw();
+
+function centerColor(){
+  const v=$('v'); if(!v.videoWidth)return null;
+  cx.drawImage(v,v.videoWidth/2-20,v.videoHeight/2-20,40,40,0,0,12,12);
+  return cx.getImageData(0,0,12,12).data;
+}
+const chroma=(r,g,b)=>{const s=r+g+b||1;return [r/s,g/s]};
+function seesEnemy(){
+  const d=centerColor(); if(!d||!enemy)return false;
+  let n=0;
+  for(let i=0;i<d.length;i+=4){const c=chroma(d[i],d[i+1],d[i+2]); if(Math.hypot(c[0]-enemy[0],c[1]-enemy[1])<.05&&d[i]+d[i+1]+d[i+2]>90)n++;}
+  return n>60;
+}
+
+$('cal').onclick=()=>{
+  const d=centerColor(); if(!d)return;
+  let r=0,g=0,b=0; for(let i=0;i<d.length;i+=4){r+=d[i];g+=d[i+1];b+=d[i+2];}
+  enemy=chroma(r,g,b); hud('تم حفظ لون الخصم');
+};
+$('fire').onclick=()=>{
+  if(busy||over)return;
+  if(!ammo){hud('خلصت الطلقات، اضغط عبّي');return;}
+  if(!solo&&!enemy){hud('صوّب على قميص خصمك واحفظ لونه');return;}
+  ammo--; beep(700);
+  if(solo){
+    const t=$('t').getBoundingClientRect();
+    if(Math.hypot(t.x+40-innerWidth/2,t.y+40-innerHeight/2)<50){score++;beep(1200);newTarget();}
+  } else if(seesEnemy()&&conn&&conn.open){ conn.send('hit'); beep(1200); }
+  hud();
+};
+$('reload').onclick=()=>{ if(busy)return; busy=true; hud('جاري التعبئة'); setTimeout(()=>{ammo=10;busy=false;hud();},1500); };
+
+function start(isSolo){
+  solo=isSolo; ammo=10;hp=100;score=0;over=false;
+  $('menu').style.display='none';
+  $('cal').hidden=solo; $('t').style.display=solo?'block':'none';
+  if(solo)newTarget(); hud();
+}
+function wire(c){
+  conn=c;
+  c.on('open',()=>start(false));
+  c.on('data',m=>{
+    if(over)return;
+    if(m==='hit'){
+      hp-=20; beep(200); navigator.vibrate&&navigator.vibrate(200);
+      $('flash').style.opacity=.6; setTimeout(()=>$('flash').style.opacity=0,150);
+      if(hp<=0){over=true;c.send('win');hud('خسرت! حدّث الصفحة لجولة جديدة');} else hud();
+    } else if(m==='win'){over=true;hud('فزت! حدّث الصفحة لجولة جديدة');}
+  });
+  c.on('close',()=>hud('انقطع الاتصال بخصمك'));
+}
+const fail=()=>$('msg').textContent='تعذر الاتصال. تأكد من الإنترنت والرمز وحاول مرة ثانية.';
+let peer;
+$('solo').onclick=async()=>{ if(await camera())start(true); };
+$('host').onclick=async()=>{
+  if(!await camera())return;
+  if(peer)peer.destroy();
+  const code=Math.floor(100000+Math.random()*900000);
+  peer=new Peer('sayd-daw-'+code);
+  peer.on('open',()=>$('msg').textContent='رمز غرفتك: '+code+' (أعطه لصاحبك وانتظر)');
+  peer.on('connection',c=>{ if(!conn||!conn.open)wire(c); });
+  peer.on('error',fail);
+};
+$('join').onclick=async()=>{
+  if(!await camera())return;
+  if(peer)peer.destroy();
+  peer=new Peer();
+  $('msg').textContent='جاري الاتصال';
+  peer.on('open',()=>wire(peer.connect('sayd-daw-'+$('code').value.trim())));
+  peer.on('error',fail);
+};
+</script>
+</body>
+</html>
