@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>صيد الضوء</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <style>
 *{box-sizing:border-box;touch-action:manipulation;user-select:none;-webkit-user-select:none}
@@ -18,21 +20,46 @@ button,input{font:inherit;padding:12px 16px;border:0;border-radius:12px}
 button{background:#fff;color:#101633;font-weight:700}
 #fire{background:#ff3d6e;color:#fff;width:100px;height:100px;border-radius:50%;font-size:22px}
 #menu{position:fixed;inset:0;background:#101633;display:flex;flex-direction:column;justify-content:center;gap:12px;padding:28px;text-align:center;overflow:auto}
+progress{width:45%;height:14px;accent-color:#ff3d6e;vertical-align:middle}
 h1{font-size:44px;margin:0;color:#ffd23f}
 #flash{position:fixed;inset:0;background:#ff3d6e;opacity:0;pointer-events:none;transition:opacity .25s}
+
+/* طابع عسكري */
+body{background:#1b1f14;font-family:system-ui,sans-serif}
+body:before{content:"";position:fixed;inset:0;z-index:1;pointer-events:none;box-shadow:inset 0 0 110px 30px rgba(10,14,4,.8)}
+header,footer,#aim,#t{z-index:2}
+header{font-size:17px}
+#hud{display:inline-block;background:rgba(14,18,10,.7);border-bottom:2px solid #e8a317;padding:6px 18px}
+#bars{margin-top:8px;background:rgba(14,18,10,.6);padding:6px}
+progress{height:10px;accent-color:#e8e4d0}
+#me{accent-color:#e8a317}#them{accent-color:#c23b22}
+#aim{border:0;width:70px;height:70px;margin:-35px;border-radius:0;background:linear-gradient(#e8ffd0,#e8ffd0) top/2px 24px,linear-gradient(#e8ffd0,#e8ffd0) bottom/2px 24px,linear-gradient(#e8ffd0,#e8ffd0) left/24px 2px,linear-gradient(#e8ffd0,#e8ffd0) right/24px 2px;background-repeat:no-repeat;filter:drop-shadow(0 0 2px #000)}
+#aim:after{inset:33px;background:#ff3b20}
+#t{border:3px solid #fff;background:repeating-radial-gradient(#c23b22 0 9px,#eee 9px 18px)}
+button,input{border-radius:4px;background:#3b4427;color:#f2ead3;border:1px solid #8b8f5c}
+input{background:#12160c;text-align:center}
+#fire{border-radius:50%;background:rgba(194,59,34,.85);border:4px solid #f2ead3;box-shadow:0 0 0 6px rgba(0,0,0,.4)}
+#reload,#fire{direction:rtl}
+#menu{z-index:3;background:linear-gradient(rgba(20,24,12,.55),#14180c 70%),repeating-linear-gradient(135deg,#4a5230 0 40px,#3a4126 40px 90px,#5c5a38 90px 120px)}
+#flash{z-index:2;background:#8f0000}
+h1{color:#e8a317;font-weight:900;text-shadow:0 3px 0 #000}
+#host,#join,#solo{font-size:20px}
+#solo{background:#e8a317;color:#14180c;font-weight:900}
 </style>
 </head>
 <body>
 <video id="v" autoplay playsinline muted></video>
 <div id="t"></div><div id="aim"></div><div id="flash"></div>
-<header id="hud"></header>
+<header><div id="hud"></div><div id="bars" hidden>
+<div>دمك <span id="metxt"></span> <progress id="me" max="100"></progress></div>
+<div>دم الخصم <span id="themtxt"></span> <progress id="them" max="100"></progress></div>
+</div></header>
 <footer>
-<button id="cal">احفظ لون الخصم</button>
 <button id="fire">أطلق</button>
 <button id="reload">عبّي</button>
 </footer>
 <div id="menu">
-<h1>صيد الضوء</h1>
+<h1>ساحة المعركة</h1>
 <button id="solo">تدريب لحالي</button>
 <button id="host">أنشئ غرفة</button>
 <input id="code" inputmode="numeric" placeholder="رمز الغرفة">
@@ -41,12 +68,15 @@ h1{font-size:44px;margin:0;color:#ffd23f}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-let ammo=10,hp=100,score=0,conn=null,solo=false,enemy=null,busy=false,over=false,audio;
+let foe=100,ammo=10,hp=100,score=0,conn=null,solo=false,model=null,busy=false,over=false,audio;
 let yaw=0,pitch=0,tx=0,ty=0,sensor=false;
-const cv=document.createElement('canvas');cv.width=cv.height=12;
-const cx=cv.getContext('2d',{willReadFrequently:true});
-
-function hud(extra){ $('hud').textContent=extra||(solo?`النقاط ${score} | الطلقات ${ammo}`:`صحتك ${hp} | الطلقات ${ammo}`); }
+function hud(extra){
+  $('hud').textContent=extra||`النقاط ${score} | الطلقات ${ammo}`;
+  $('bars').hidden=solo;
+  $('me').value=hp; $('them').value=foe;
+  $('metxt').textContent=hp; $('themtxt').textContent=foe;
+}
+function shot(){ if(!audio)return; const n=audio.sampleRate*.18,b=audio.createBuffer(1,n,audio.sampleRate),d=b.getChannelData(0);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/n,3);const src=audio.createBufferSource();src.buffer=b;src.connect(audio.destination);src.start();navigator.vibrate&&navigator.vibrate(40); }
 function beep(f){ if(!audio)return; const o=audio.createOscillator(),g=audio.createGain();o.frequency.value=f;g.gain.setValueAtTime(.2,audio.currentTime);g.gain.exponentialRampToValueAtTime(.001,audio.currentTime+.15);o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+.15); }
 
 async function camera(){
@@ -70,42 +100,40 @@ function draw(){
 }
 draw();
 
-function centerColor(){
-  const v=$('v'); if(!v.videoWidth)return null;
-  cx.drawImage(v,v.videoWidth/2-20,v.videoHeight/2-20,40,40,0,0,12,12);
-  return cx.getImageData(0,0,12,12).data;
+async function loadModel(){
+  if(model)return;
+  hud('جاري تجهيز التعرف على الأشخاص...');
+  try{ model=await cocoSsd.load(); hud(); }
+  catch(e){ hud('ما تحمّل التعرف، تأكد من الإنترنت وحدّث الصفحة'); }
 }
-const chroma=(r,g,b)=>{const s=r+g+b||1;return [r/s,g/s]};
-function seesEnemy(){
-  const d=centerColor(); if(!d||!enemy)return false;
-  let n=0;
-  for(let i=0;i<d.length;i+=4){const c=chroma(d[i],d[i+1],d[i+2]); if(Math.hypot(c[0]-enemy[0],c[1]-enemy[1])<.05&&d[i]+d[i+1]+d[i+2]>90)n++;}
-  return n>60;
+async function seesPerson(){
+  const v=$('v'), x=v.videoWidth/2, y=v.videoHeight/2;
+  const found=await model.detect(v);
+  return found.some(o=>{const [l,t,w,h]=o.bbox; return o.class==='person'&&o.score>.5&&x>l+w*.15&&x<l+w*.85&&y>t&&y<t+h;});
 }
 
-$('cal').onclick=()=>{
-  const d=centerColor(); if(!d)return;
-  let r=0,g=0,b=0; for(let i=0;i<d.length;i+=4){r+=d[i];g+=d[i+1];b+=d[i+2];}
-  enemy=chroma(r,g,b); hud('تم حفظ لون الخصم');
-};
-$('fire').onclick=()=>{
+$('fire').onclick=async()=>{
   if(busy||over)return;
   if(!ammo){hud('خلصت الطلقات، اضغط عبّي');return;}
-  if(!solo&&!enemy){hud('صوّب على قميص خصمك واحفظ لونه');return;}
-  ammo--; beep(700);
+  if(!solo&&!model){hud('انتظر، التعرف للحين يتجهز');return;}
+  ammo--; shot();
   if(solo){
     const t=$('t').getBoundingClientRect();
     if(Math.hypot(t.x+40-innerWidth/2,t.y+40-innerHeight/2)<50){score++;beep(1200);newTarget();}
-  } else if(seesEnemy()&&conn&&conn.open){ conn.send('hit'); beep(1200); }
-  hud();
+  } else {
+    busy=true;
+    try{ if(await seesPerson()&&!over&&conn&&conn.open){ conn.send('hit'); foe=Math.max(0,foe-20); score+=10; beep(1200); } }
+    finally{ busy=false; }
+  }
+  if(!over)hud();
 };
 $('reload').onclick=()=>{ if(busy)return; busy=true; hud('جاري التعبئة'); setTimeout(()=>{ammo=10;busy=false;hud();},1500); };
 
 function start(isSolo){
-  solo=isSolo; ammo=10;hp=100;score=0;over=false;
+  solo=isSolo; ammo=10;hp=100;foe=100;score=0;over=false;
   $('menu').style.display='none';
-  $('cal').hidden=solo; $('t').style.display=solo?'block':'none';
-  if(solo)newTarget(); hud();
+  $('t').style.display=solo?'block':'none';
+  if(solo)newTarget(); hud(); if(!solo)loadModel();
 }
 function wire(c){
   conn=c;
